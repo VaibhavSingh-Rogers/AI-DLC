@@ -1,0 +1,16 @@
+{
+  "name": "generic",
+  "display_name": "Generic repository / inspect first",
+  "guidance": "Inspect language and existing build files before making changes. Use repo-native tests. If no safe build or test command is known, explain the limitation; do not invent passing checks.",
+  "codeql_language": "",
+  "detection": [],
+  "commands": {
+    "default": [
+      [
+        "git",
+        "status",
+        "--short"
+      ]
+    ]
+  }
+}

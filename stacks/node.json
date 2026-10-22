@@ -1,0 +1,35 @@
+{
+  "name": "node",
+  "display_name": "Node / TypeScript / JavaScript",
+  "guidance": "Respect the existing Node framework (NestJS, Express, React, Vue or plain JS/TS). Follow established architecture. Add tests and run existing build scripts without upgrading packages.",
+  "codeql_language": "javascript-typescript",
+  "detection": [
+    {
+      "files": [
+        "package.json"
+      ]
+    }
+  ],
+  "commands": {
+    "default": [
+      [
+        "npm",
+        "ci"
+      ],
+      [
+        "npm",
+        "run",
+        "build",
+        "--if-present"
+      ],
+      [
+        "npm",
+        "run",
+        "test",
+        "--if-present",
+        "--",
+        "--runInBand"
+      ]
+    ]
+  }
+}

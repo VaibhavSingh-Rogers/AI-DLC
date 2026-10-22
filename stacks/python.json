@@ -1,0 +1,28 @@
+{
+  "name": "python",
+  "display_name": "Python",
+  "guidance": "Respect the existing Python architecture, dependencies, virtual environment, and test tooling. Implement and test the story without external upgrades.",
+  "codeql_language": "python",
+  "detection": [
+    {
+      "files": [
+        "pyproject.toml"
+      ]
+    },
+    {
+      "files": [
+        "requirements.txt"
+      ]
+    }
+  ],
+  "commands": {
+    "default": [
+      [
+        "python",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    ]
+  }
+}
