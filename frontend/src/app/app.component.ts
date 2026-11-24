@@ -15,8 +15,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly stages = [
     { id: 'branch', label: 'Prepare local feature branch', group: 'Prepare' },
     { id: 'load_story', label: 'Jira requirements', group: 'Intake' },
-    { id: 'architecture', label: 'Architecture', group: 'Plan' },
-    { id: 'human_approval', label: 'Architecture approval', group: 'Plan' },
+    { id: 'architecture', label: 'Plan', group: 'Plan' },
+    { id: 'human_approval', label: 'Plan approval', group: 'Plan' },
     { id: 'plan', label: 'Task planning', group: 'Build' },
     { id: 'develop', label: 'Implementation', group: 'Build' },
     { id: 'tests', label: 'Build and tests', group: 'Verify' },
@@ -36,6 +36,9 @@ export class AppComponent implements OnInit, OnDestroy {
   tickets: any[] = [];
   repositories: any[] = [];
   recentRuns: any[] = [];
+  copilotUsage: any = null;
+  private usageLoadedAt = 0;
+  private usageHandle: number | null = null;
   selectedTicket: any = null;
   selectedRepository = '';
   targets: any[] = [];
@@ -96,7 +99,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.apiToken) void this.connect(issue || undefined);
   }
 
-  ngOnDestroy(): void { this.stopPolling(); }
+  ngOnDestroy(): void { this.stopPolling(); this.stopUsagePolling(); }
 
   get filteredTickets(): any[] {
     const query = this.ticketFilter.trim().toLowerCase();
@@ -128,7 +131,7 @@ export class AppComponent implements OnInit, OnDestroy {
   get selectedProfile(): string { return this.selectedStack || this.targets.find(target => target.name === this.selectedTarget)?.stack || ''; }
 
   get currentApprovalLabel(): string {
-    return ({ architecture_approval: 'Approve architecture', code_approval: 'Approve code for push', completion_decision: 'Final delivery: optional pull request' } as Record<string, string>)[this.run?.pending_approval?.type || ''] || 'Review workflow';
+    return ({ architecture_approval: 'Approve plan', code_approval: 'Approve code for push', completion_decision: 'Final delivery: optional pull request' } as Record<string, string>)[this.run?.pending_approval?.type || ''] || 'Review workflow';
   }
 
   get currentFileDiff(): string {
@@ -169,6 +172,8 @@ export class AppComponent implements OnInit, OnDestroy {
       } catch { /* Auto model still works if SDK model listing is blocked */ }
       this.repositories = repositories.repositories || [];
       await this.loadRuns();
+      void this.loadCopilotUsage();
+      if (this.usageHandle === null) this.usageHandle = window.setInterval(() => void this.loadCopilotUsage(), 60000);
       if (issueKey) this.selectTicket(this.tickets.find(ticket => ticket.key.toLowerCase() === issueKey.toLowerCase()) || null);
     } catch (error) { this.connected = false; this.connectionError = this.errorMessage(error); }
     finally { this.connecting = false; }
@@ -179,6 +184,23 @@ export class AppComponent implements OnInit, OnDestroy {
       const data = await firstValueFrom(this.http.get<any>(this.url('/api/workflows'), { headers: this.headers() }));
       this.recentRuns = data.runs || [];
     } catch (error) { this.requestError = this.errorMessage(error); }
+  }
+
+  async loadCopilotUsage(): Promise<void> {
+    this.usageLoadedAt = Date.now();
+    try {
+      this.copilotUsage = await firstValueFrom(this.http.get<any>(this.url('/api/copilot/usage'), { headers: this.headers() }));
+    } catch { /* usage is informational; the console works without it */ }
+  }
+
+  get premiumQuota(): any { return this.copilotUsage?.quota?.premium_interactions || null; }
+
+  usageAgents(usage: any): any[] {
+    return Object.entries(usage?.by_agent || {}).map(([name, value]: [string, any]) => ({ name, ...value }));
+  }
+
+  usageModels(usage: any): any[] {
+    return Object.entries(usage?.by_model || {}).map(([name, value]: [string, any]) => ({ name, ...value }));
   }
 
   async openRun(runId: string): Promise<void> {
@@ -515,7 +537,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.diff = diff;
       if (!this.selectedDiffFile || !diff.files.includes(this.selectedDiffFile)) this.selectedDiffFile = diff.files[0] || '';
       this.lastUpdated = new Date().toLocaleTimeString();
-      if (['completed', 'failed', 'rejected', 'cancelled'].includes(run.phase)) this.stopPolling();
+      // Account quota needs a Copilot CLI round-trip, so refresh it less often than the run.
+      if (Date.now() - this.usageLoadedAt > 30000) void this.loadCopilotUsage();
+      if (['completed', 'failed', 'rejected', 'cancelled'].includes(run.phase)) {
+        this.stopPolling();
+        void this.loadCopilotUsage();
+        void this.loadRuns();
+      }
     } catch (error) { this.requestError = this.errorMessage(error); }
     finally { this.polling = false; }
   }
@@ -543,11 +571,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   showWorkflow(): void { this.run = null; this.events = []; this.chatMessages = []; this.diff = { files: [], diff: '', updated_at: '' }; this.stopPolling(); }
-  clearSession(): void { this.stopPolling(); sessionStorage.removeItem('ai-dlc-api-token'); this.apiToken = ''; this.connected = false; this.tickets = []; this.repositories = []; this.run = null; this.chatMessages = []; }
+  clearSession(): void { this.stopPolling(); this.stopUsagePolling(); this.copilotUsage = null; sessionStorage.removeItem('ai-dlc-api-token'); this.apiToken = ''; this.connected = false; this.tickets = []; this.repositories = []; this.run = null; this.chatMessages = []; }
   openPullRequest(): void { if (this.run?.state.pr_url) window.open(this.run.state.pr_url, '_blank', 'noopener,noreferrer'); }
   isApproval(type: string): boolean { return this.run?.pending_approval?.type === type; }
   private startPolling(): void { this.stopPolling(); this.pollHandle = window.setInterval(() => void this.refreshRun(), 1600); }
   private stopPolling(): void { if (this.pollHandle !== null) window.clearInterval(this.pollHandle); this.pollHandle = null; }
+  private stopUsagePolling(): void { if (this.usageHandle !== null) window.clearInterval(this.usageHandle); this.usageHandle = null; }
   private url(path: string): string { return `${this.apiUrl.replace(/\/$/, '')}${path}`; }
   private headers(): HttpHeaders { return new HttpHeaders({ Authorization: `Bearer ${this.apiToken}` }); }
   private errorMessage(error: any): string {

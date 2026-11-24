@@ -11,8 +11,8 @@ sequenceDiagram
   D->>UI: Pick Jira story, repo, feature and base branch
   UI->>O: Start run
   O->>GH: Clone selected base locally
-  O-->>UI: Copilot architecture proposal
-  D->>UI: Approve architecture
+  O-->>UI: Copilot plan proposal
+  D->>UI: Approve plan
   O-->>UI: Code diff and local tests
   D->>UI: Approve exact diff
   O->>GH: Commit and push only feature branch

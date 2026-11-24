@@ -44,6 +44,6 @@ describe('AppComponent', () => {
     const fixture = TestBed.createComponent(AppComponent);
     fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('From ticket to pull request');
+    expect(compiled.querySelector('h1')?.textContent).toContain('From jira ticket to pull request');
   });
 });

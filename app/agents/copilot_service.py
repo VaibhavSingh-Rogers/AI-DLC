@@ -3,6 +3,8 @@ from pathlib import Path
 import os
 import re
 import asyncio
+import logging
+import httpx
 from copilot import CopilotClient
 from copilot.session import PermissionHandler
 from copilot.rpc import PermissionDecisionReject
@@ -10,9 +12,24 @@ from app.registry import AgentRegistry
 
 _BLOCKED = re.compile(r"(?i)(?:\bgit\s+(?:push|commit|checkout|switch|merge|rebase|reset|branch|tag|clean|remote)\b|\bgh\s+(?:pr\s+merge|repo\s+delete)\b|\bsudo\b|\brm\s+-rf\s+[/~]|\bcurl\b|\bwget\b|\bssh\b|\bscp\b)")
 
+def _usage_entry(data) -> dict:
+    """Normalise an SDK assistant.usage payload into plain numbers."""
+    copilot_usage = getattr(data, "copilot_usage", None)
+    nano_aiu = getattr(copilot_usage, "total_nano_aiu", None) if copilot_usage else None
+    return {"model": str(getattr(data, "model", "") or "unknown"),
+            "input_tokens": int(getattr(data, "input_tokens", 0) or 0),
+            "output_tokens": int(getattr(data, "output_tokens", 0) or 0),
+            "cache_read_tokens": int(getattr(data, "cache_read_tokens", 0) or 0),
+            "cache_write_tokens": int(getattr(data, "cache_write_tokens", 0) or 0),
+            "premium_requests": float(getattr(data, "cost", 0) or 0),
+            # 1 AI credit (AIU) = 1e9 nano-AIU as reported by the Copilot API.
+            "ai_credits": float(nano_aiu) / 1e9 if nano_aiu is not None else 0.0}
+
+
 class CopilotService:
-    def __init__(self, model="auto", mock=False, timeout=1800, github_token=""):
+    def __init__(self, model="auto", mock=False, timeout=1800, github_token="", usage_recorder=None):
         self.model, self.mock, self.timeout, self.github_token = model, mock, timeout, github_token
+        self.usage_recorder = usage_recorder  # async (run_id, agent_name, [usage entries]) -> None
         self._session_started: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self._active_sessions = {}  # run_id -> currently executing live SDK session
@@ -94,10 +111,34 @@ class CopilotService:
                     session = await create()
             else:
                 session = await create()
-            if on_event and hasattr(session, "on"):
+            usage: list[dict] = []
+            loop = asyncio.get_running_loop()
+            pending_records: set = set()
+
+            async def record(entry):
+                try:
+                    await self.usage_recorder(run_id, agent_name, [entry])
+                except Exception as error:  # usage accounting must never fail a workflow
+                    logging.getLogger(__name__).warning("Copilot usage recording failed: %s", type(error).__name__)
+
+            def schedule_record(entry):
+                task = loop.create_task(record(entry))
+                pending_records.add(task)
+                task.add_done_callback(pending_records.discard)
+
+            if hasattr(session, "on"):
                 def handler(event):
                     raw_type = getattr(event, "type", "")
                     name = str(getattr(raw_type, "value", raw_type))
+                    if name == "assistant.usage":
+                        entry = _usage_entry(getattr(event, "data", None))
+                        usage.append(entry)
+                        if run_id and self.usage_recorder:
+                            # SDK may dispatch events off the event-loop thread.
+                            loop.call_soon_threadsafe(schedule_record, entry)
+                        return
+                    if not on_event:
+                        return
                     # Do not transmit reasoning or raw tool arguments. An assistant's
                     # ordinary textual update is useful for human steering.
                     if name == "assistant.message":
@@ -121,10 +162,12 @@ class CopilotService:
             finally:
                 if run_id and self._active_sessions.get(run_id) is session:
                     self._active_sessions.pop(run_id, None)
+                if pending_records:
+                    await asyncio.gather(*pending_records, return_exceptions=True)
             content = getattr(getattr(response, "data", None), "content", None)
             if not content:
                 raise RuntimeError("Copilot returned no response; check SDK auth, subscription, model access and network")
-            return {"agent": agent_name, "summary": content, "changes": []}
+            return {"agent": agent_name, "summary": content, "changes": [], "usage": usage}
 
     async def steer(self, run_id: str, message: str) -> dict:
         """Inject a human correction into the active SDK turn (best-effort)."""
@@ -135,6 +178,53 @@ class CopilotService:
         # still block any orchestrator-owned Git publication operations.
         await session.send(message, mode="immediate")
         return {"accepted": True, "delivery": "immediate_best_effort", "message": "Instruction delivered; an in-flight tool call may finish before the agent responds"}
+
+    async def get_quota(self) -> dict:
+        """Account-level Copilot quota snapshots (premium_interactions, chat, completions)."""
+        if self.mock:
+            return {"premium_interactions": {"entitlement_requests": 300, "used_requests": 0,
+                                              "remaining_percentage": 100.0, "overage": 0.0,
+                                              "is_unlimited_entitlement": False, "reset_date": None}}
+        try:
+            return await self._live_quota()
+        except Exception as error:
+            logging.getLogger(__name__).warning("Live Copilot quota lookup failed (%s); using CLI snapshot", type(error).__name__)
+        from copilot.generated.rpc import AccountGetQuotaRequest
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith(("GITHUB_", "GH_TOKEN", "JIRA_", "SONAR_", "API_TOKEN", "GIT_CONFIG_", "COPILOT_GITHUB_TOKEN"))}
+        kwargs = {"env": env, "use_logged_in_user": not bool(self.github_token)}
+        if self.github_token:
+            kwargs["github_token"] = self.github_token
+        async with CopilotClient(**kwargs) as client:
+            result = await client.rpc.account.get_quota(AccountGetQuotaRequest())
+        return {name: {"entitlement_requests": snap.entitlement_requests, "used_requests": snap.used_requests,
+                       "remaining_percentage": snap.remaining_percentage, "overage": snap.overage,
+                       "is_unlimited_entitlement": snap.is_unlimited_entitlement, "reset_date": snap.reset_date}
+                for name, snap in (result.quota_snapshots or {}).items()}
+
+    async def _live_quota(self) -> dict:
+        """Current quota from GitHub's Copilot entitlement API; the CLI's account.getQuota can be stale."""
+        token = self.github_token
+        if not token:
+            process = await asyncio.create_subprocess_exec(
+                "gh", "auth", "token", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=15)
+            token = stdout.decode().strip()
+        if not token:
+            raise RuntimeError("No GitHub token available for Copilot quota lookup")
+        async with httpx.AsyncClient(timeout=15) as http:
+            response = await http.get("https://api.github.com/copilot_internal/user",
+                                      headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+            response.raise_for_status()
+            data = response.json()
+        reset_date = data.get("quota_reset_date_utc") or data.get("quota_reset_date")
+        return {name: {"entitlement_requests": snap.get("entitlement", 0),
+                       "used_requests": snap.get("credits_used", snap.get("entitlement", 0) - snap.get("remaining", 0)),
+                       "remaining_percentage": snap.get("percent_remaining", 0.0),
+                       "overage": snap.get("overage_count", 0),
+                       "is_unlimited_entitlement": bool(snap.get("unlimited")),
+                       "reset_date": reset_date}
+                for name, snap in (data.get("quota_snapshots") or {}).items() if isinstance(snap, dict)}
 
     async def list_models(self) -> list[dict]:
         """Discover available models from the signed-in Copilot CLI, not a hardcoded list."""

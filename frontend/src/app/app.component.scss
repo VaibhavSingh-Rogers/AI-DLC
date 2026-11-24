@@ -8,6 +8,8 @@
 .brand small { margin-top: 3px; color: #aab3ae; font-size: 8px; letter-spacing: .15em; }
 .topbar-right { display: flex; align-items: center; gap: 20px; }
 .connection { display: inline-flex; align-items: center; gap: 8px; color: #bec7c2; font-size: 12px; }
+.usage-chip { color: #bec7c2; font-size: 12px; padding: 4px 10px; border: 1px solid rgb(190 199 194 / 30%); border-radius: 999px; white-space: nowrap; cursor: pointer; }
+.usage-chip strong { color: #fff; }
 .connection i, .live-dot, .run-status i, .diff-live i { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: #96a09b; }
 .connection.online i, .live-dot, .diff-live i { background: #37aa7b; box-shadow: 0 0 0 3px rgb(55 170 123 / 14%); }
 .avatar { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 50%; background: #d7ded8; color: #2a3430; font-size: 12px; font-weight: 700; }

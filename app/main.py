@@ -77,7 +77,7 @@ github = GitHubClient(settings.github_token, settings.github_api_url, settings.m
                       settings.github_installation_id, settings.github_private_key_path)
 sonar = SonarClient(settings.sonar_url, settings.sonar_token, settings.mock_mode)
 copilot = CopilotService(settings.copilot_model, settings.mock_mode, settings.agent_timeout_seconds,
-                         settings.copilot_github_token)
+                         settings.copilot_github_token, usage_recorder=store.add_usage)
 graph = None  # Initialized inside lifespan with persistent checkpointing.
 
 @app.exception_handler(JiraError)
@@ -97,7 +97,8 @@ async def configuration_error_handler(request, exc):
 
 def response_for(run_id, item):
     return {"run_id": run_id, "phase": item["phase"], "state": item["state"],
-            "pending_approval": item.get("pending_approval"), "agent_busy": copilot.busy(run_id)}
+            "pending_approval": item.get("pending_approval"), "agent_busy": copilot.busy(run_id),
+            "usage": item.get("usage")}
 
 
 async def execute(run_id, payload):
@@ -188,6 +189,26 @@ async def copilot_models():
                 "warning": "Unable to enumerate Copilot models; use auto until CLI access is restored"}
 
 
+@app.get("/api/copilot/usage")
+async def copilot_usage():
+    totals = {"runs": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+              "premium_requests": 0.0, "ai_credits": 0.0}
+    for _, item in await store.list_runs():
+        run_totals = (item.get("usage") or {}).get("totals")
+        if not run_totals:
+            continue
+        totals["runs"] += 1
+        for key in ("calls", "input_tokens", "output_tokens", "premium_requests", "ai_credits"):
+            totals[key] += run_totals.get(key, 0)
+    result = {"workflow_totals": totals, "quota": None}
+    try:
+        result["quota"] = await copilot.get_quota()
+    except Exception as error:
+        logger.warning("Copilot quota lookup failed: %s", type(error).__name__)
+        result["warning"] = "Unable to read Copilot account quota; check Copilot CLI login"
+    return result
+
+
 @app.get("/api/repositories")
 async def list_repositories():
     repositories = await github.list_repositories()
@@ -255,7 +276,8 @@ async def list_workflows(limit: int = 40):
     return {"runs": [{"run_id": run_id, "phase": item.get("phase"),
                       "jira_key": item.get("state", {}).get("jira_key"),
                       "repository": item.get("state", {}).get("repository"),
-                      "branch": item.get("state", {}).get("branch")}
+                      "branch": item.get("state", {}).get("branch"),
+                      "usage": (item.get("usage") or {}).get("totals")}
                      for run_id, item in items[:max(1, min(limit, 100))]]}
 
 @app.post("/api/workflows", status_code=202)

@@ -38,7 +38,7 @@ def build_graph(services, checkpointer=None):
     def human_approval(state):
         decision = interrupt({
             "type": "architecture_approval",
-            "message": "Approve architecture before coding.",
+            "message": "Approve plan before coding.",
             "architecture": state["architecture"]
         })
         if decision.get("action") == "revise":
