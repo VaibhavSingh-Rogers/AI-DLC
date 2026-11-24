@@ -76,9 +76,12 @@ async def inspect_quality(github, sonar, settings, state, *, on_progress=None, c
         if on_progress:
             progress = {"stage": "quality", "event": "progress", "activity": "Verifying pushed SHA",
                         "ci_status": ci_result['status'], "observed_checks": ci_result['observed_check_count'],
+                        "checks": ci_result['checks'],
                         "pending_checks": len(ci_result['pending_checks']),
                         "unavailable_sources": ci_result.get('source_errors', {}),
                         "sonar_status": sonar_result.get('status')}
+            if 'failed_checks' in ci_result:
+                progress['failed_checks'] = len(ci_result['failed_checks'])
             update = on_progress(progress)
             if asyncio.iscoroutine(update):
                 await update

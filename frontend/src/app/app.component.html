@@ -25,7 +25,7 @@
 
       <section class="detail-pane" *ngIf="!run && selectedTicket; else runPanel">
         <div class="detail-heading"><div class="ticket-breadcrumb"><span>JIRA ISSUE</span><span>/</span><strong>{{ selectedTicket.key }}</strong></div><span class="issue-status">{{ selectedTicket.status }}</span></div>
-        <h2 class="issue-title">{{ selectedTicket.summary }}</h2><p class="issue-description">{{ selectedTicket.description || 'No description provided.' }}</p>
+        <h2 class="issue-title">{{ selectedTicket.summary }}</h2><div class="issue-description markdown-content" [innerHTML]="(selectedTicket.description || 'No description provided.') | markdown"></div>
         <div class="repo-selection"><div class="section-heading"><div><p class="eyebrow">WORKING TARGET</p><h3>Choose a repository</h3></div><span class="org-tag">RogersCommunications</span></div>
           <p class="selection-note" *ngIf="selectedTicket.repository_candidates.length > 1">Multiple repositories were found in the description. Choose the one this story should change before starting.</p>
           <p class="selection-note" *ngIf="selectedTicket.repository_candidates.length === 0">No repository reference was found. Choose the intended repository from your accessible organization repositories.</p>
@@ -52,7 +52,7 @@
           <div class="branch-ready" *ngIf="branchName && baseBranch && !branchError && !checkingBranch"><span><i class="green-check">✓</i> {{ branchName }}</span><span>from {{ baseBranch }}</span></div>
           <button class="button button-red start-button" [disabled]="!selectedRepository || !selectedTarget || !workflowReady || !!targetError || !!branchError || !branchName.trim() || !baseBranch || checkingBranch || startLoading" (click)="startWorkflow()">{{ startLoading ? 'Preparing repository…' : 'Inspect story & draft plan' }} <span>→</span></button><p class="quiet-note">Plan approval comes before editing. A second approval is required before pushing a feature branch. Existing CI and SonarQube run after push. The final PR is optional and its destination is your choice.</p>
         </div>
-        <div class="criteria-block" *ngIf="selectedTicket.description"><p class="eyebrow">TICKET CONTEXT</p><h3>Requirements from Jira</h3><p>{{ selectedTicket.description }}</p></div>
+        <div class="criteria-block" *ngIf="selectedTicket.description"><p class="eyebrow">TICKET CONTEXT</p><h3>Requirements from Jira</h3><div class="markdown-content" [innerHTML]="selectedTicket.description | markdown"></div></div>
       </section>
 
       <ng-template #runPanel><section class="run-pane" *ngIf="run; else emptyPane">
@@ -99,17 +99,17 @@
               <details><summary>Published commits</summary><ul><li *ngFor="let message of summary.commit_messages">{{ message }}</li></ul></details>
             </section>
 
-            <section class="architecture-panel" *ngIf="run.state.architecture as architecture"><div class="panel-heading"><div><p class="eyebrow">AI DESIGN REVIEW</p><h3>Proposed plan</h3></div><span class="quality-badge">{{ architecture.stack }}</span></div><pre class="architecture-text">{{ architecture.proposal }}</pre><details *ngIf="run.state.tasks?.length"><summary>Implementation tasks</summary><div *ngFor="let task of run.state.tasks" class="activity-event"><strong>{{ task.agent }}</strong><span>{{ task.description }}</span></div></details></section>
+            <section class="architecture-panel" *ngIf="run.state.architecture as architecture"><div class="panel-heading"><div><p class="eyebrow">AI DESIGN REVIEW</p><h3>Proposed plan</h3></div><span class="quality-badge">{{ architecture.stack }}</span></div><div class="markdown-content" [innerHTML]="architecture.proposal | markdown"></div><details *ngIf="run.state.tasks?.length"><summary>Implementation tasks</summary><div *ngFor="let task of run.state.tasks" class="activity-event"><strong>{{ task.agent }}</strong><div class="markdown-content" [innerHTML]="task.description | markdown"></div></div></details></section>
             <section class="copilot-panel">
               <div class="panel-heading"><div><p class="eyebrow">GUIDED COPILOT</p><h3>Talk to the agent doing the work</h3></div><span class="quality-badge">{{ canSteer ? 'LIVE STEERING' : 'CHECKPOINT CHAT' }}</span></div>
               <p class="manual-note">When an agent is editing, send an immediate correction to its active session. Steering takes effect before the next model call; a running tool may finish first. At review checkpoints, chat is read-only; use Request revision to rework code and rerun tests.</p>
               <div class="chat-log" aria-live="polite">
                 <div *ngFor="let message of chatMessages" class="chat-message" [class.chat-user]="message.role === 'user'">
-                  <strong>{{ message.role === 'user' ? 'You' : 'Copilot' }}</strong><p>{{ message.content }}</p>
+                  <strong>{{ message.role === 'user' ? 'You' : 'Copilot' }}</strong><div class="markdown-content" [innerHTML]="message.content | markdown"></div>
                 </div>
                 <div *ngFor="let update of copilotActivity" class="chat-message">
                   <strong>{{ update.agent || 'AI-DLC' }} · {{ update.event === 'agent_reply' ? 'response' : 'activity' }}</strong>
-                  <p>{{ update.message || update.activity }}</p>
+                  <div class="markdown-content" [innerHTML]="(update.message || update.activity) | markdown"></div>
                 </div>
                 <p *ngIf="!chatMessages.length && !copilotActivity.length" class="manual-note">Tell Copilot which files matter and what not to change; its revisions remain subject to code review.</p>
               </div>
@@ -126,10 +126,18 @@
             </section>
 
             <section class="quality-panel"><div class="panel-heading"><div><p class="eyebrow">QUALITY EVIDENCE</p><h3>Tests & security</h3></div><span class="quality-badge" [class.pass]="run.state.quality_result?.passed" *ngIf="run.state.quality_result">{{ run.state.quality_result.passed ? 'GATES PASSED' : 'REVIEW FINDINGS' }}</span></div>
-              <div class="quality-row"><span class="quality-icon" [class.pass]="run.state.test_result?.status === 'PASSED'">✓</span><div><strong>Build & tests</strong><small>{{ run.state.test_result?.status || 'Waiting for implementation' }}</small></div></div>
+              <div class="quality-row"><span class="quality-icon" [class.pass]="stageStatus('tests') !== 'running' && run.state.test_result?.status === 'PASSED'">✓</span><div><strong>Build & tests</strong><small>{{ stageStatus('tests') === 'running' ? 'In progress' : run.state.test_result?.status || 'Waiting for implementation' }}</small></div></div>
+              <section class="build-live" *ngIf="stageStatus('tests') === 'running' || buildProgress">
+                <div class="progress-heading"><strong>Local build & tests · {{ statusLabel(stageStatus('tests')) }}</strong><span>{{ buildProgress?.percent != null ? buildProgress?.percent + '% complete' : 'Preparing checks' }}</span></div>
+                <progress aria-label="Local build and test commands completed" max="100" [attr.value]="buildProgress?.percent ?? null"></progress>
+                <p class="manual-note" *ngIf="buildProgress as progress">{{ progress.completed_commands || 0 }} / {{ progress.total_commands || 0 }} commands completed<span *ngIf="progress.command?.length"> · {{ progress.command?.join(' ') }}</span>. Percentage measures completed commands, not progress inside the active command.</p>
+                <p class="manual-note" *ngIf="!buildProgress">Copilot is preparing tests. Command progress will appear when local checks start.</p>
+                <details open *ngIf="buildOutput"><summary>Live command output (latest 20,000 characters)</summary><pre class="live-build-output">{{ buildOutput }}</pre></details>
+              </section>
               <p *ngIf="latestCiEvent as progress" class="summary-intro">Live CI: {{ progress.ci_status || 'watching' }} · checks {{ progress.observed_checks ?? '—' }} · pending {{ progress.pending_checks ?? '—' }} · failed {{ progress.failed_checks ?? '—' }}</p>
+              <div class="build-live" *ngIf="ciPercent !== null"><div class="progress-heading"><strong>Observed GitHub CI checks</strong><span>{{ ciPercent }}% finished</span></div><progress aria-label="Observed GitHub CI checks finished" max="100" [value]="ciPercent"></progress><p class="manual-note">Finished includes failed checks. New checks may change this percentage; 100% does not mean the quality gate passed.</p></div>
               <div class="quality-row"><span class="quality-icon" [class.pass]="run.state.ci_result?.passed">⌕</span><div><strong>GitHub CI checks & Actions</strong><small>{{ run.state.ci_result?.status || 'Waiting for approved push' }} · {{ run.state.ci_result?.observed_check_count || 0 }} checks observed</small></div></div>
-              <details *ngIf="run.state.ci_result?.checks?.length"><summary>Inspect exact-commit CI checks</summary><div class="ci-item" *ngFor="let check of run.state.ci_result.checks"><strong>{{ check.name }} · {{ check.status }} · {{ check.conclusion || 'pending' }}</strong><p>{{ check.detail }}</p><a *ngIf="check.url" [href]="check.url" target="_blank" rel="noopener noreferrer">View CI details ↗</a></div></details>
+              <details *ngIf="ciChecks.length" [open]="stageStatus('quality') === 'running'"><summary>Inspect exact-commit CI checks</summary><div class="ci-item" *ngFor="let check of ciChecks"><strong>{{ check.name }} · {{ check.status }} · {{ check.conclusion || 'pending' }}</strong><p>{{ check.detail }}</p><a *ngIf="check.url" [href]="check.url" target="_blank" rel="noopener noreferrer">View CI details ↗</a></div></details>
               <p class="manual-note" *ngIf="latestCiEvent?.unavailable_sources as unavailable">Restricted CI endpoints: {{ unavailable | json }}. Other accessible sources are monitored; unavailable checks are never counted as passed.</p>
               <p class="manual-note" *ngIf="run.state.ci_result?.source_errors as errors">CI API limitations: {{ errors | json }}</p>
               <p class="manual-note" *ngIf="run.state.ci_result?.missing_required_checks?.length">Missing required checks: {{ run.state.ci_result.missing_required_checks.join(', ') }}</p>
@@ -137,7 +145,7 @@
               <details *ngIf="run.state.sonar_result?.issues?.length"><summary>Inspect SonarQube findings</summary><pre>{{ run.state.sonar_result?.issues | json }}</pre></details>
             </section>
 
-            <section class="quality-panel" *ngIf="run.state.test_result as result"><div class="panel-heading"><div><p class="eyebrow">EXECUTION OUTPUT</p><h3>Build and test details</h3></div><span class="quality-badge" [class.pass]="result.status === 'PASSED'">{{ result.skipped ? 'SKIPPED' : result.status }}</span></div><details *ngFor="let check of result.checks"><summary>{{ check.command?.join(' ') || 'Mock test' }} · {{ check.skipped ? 'skipped' : check.passed ? 'passed' : 'failed' }}</summary><pre class="plan-text">{{ check.output }}</pre></details></section>
+            <ng-container *ngIf="stageStatus('tests') !== 'running'"><section class="quality-panel" *ngIf="run.state.test_result as result"><div class="panel-heading"><div><p class="eyebrow">EXECUTION OUTPUT</p><h3>Build and test details</h3></div><span class="quality-badge" [class.pass]="result.status === 'PASSED'">{{ result.skipped ? 'SKIPPED' : result.status }}</span></div><details *ngFor="let check of result.checks"><summary>{{ check.command?.join(' ') || 'Mock test' }} · {{ check.skipped ? 'skipped' : check.passed ? 'passed' : 'failed' }}</summary><pre class="plan-text">{{ check.output }}</pre></details></section></ng-container>
             <section class="quality-panel"><div class="panel-heading"><div><p class="eyebrow">GITHUB COPILOT</p><h3>Credits used by this run</h3></div><span class="quality-badge" *ngIf="run.usage?.totals as totals">{{ totals.premium_requests | number:'1.0-2' }} PREMIUM REQ</span></div>
               <ng-container *ngIf="run.usage?.totals as totals; else noUsage">
                 <p class="summary-intro">Premium requests: <strong>{{ totals.premium_requests | number:'1.0-2' }}</strong> · AI credits: <strong>{{ totals.ai_credits | number:'1.0-4' }}</strong> · Model calls: {{ totals.calls }}</p>

@@ -117,6 +117,17 @@ Rules:
     async def tests(state):
         profile = stacks.get(state["stack"])
         writer = get_stream_writer()
+        # Invocation-local counters: remediation and human revisions start at zero.
+        total = completed = 0
+
+        def progress(phase, command_index=None, command=None, event="progress", **details):
+            writer({"stage": "tests", "event": event, "phase": phase,
+                    "command_index": command_index, "total_commands": total,
+                    "completed_commands": completed,
+                    "percent": completed * 100 / total if total else 0,
+                    "command": command, **details})
+
+        progress("preparing", percent=None)
         result = await copilot.run_agent(
             f"{profile.name}-test-generator",
             f"Add or update tests for this story: {state['requirements']}. "
@@ -129,13 +140,36 @@ Rules:
         checks = []
         if settings.mock_mode:
             checks = [{"passed": True, "output": "Mock checks; no commands executed"}]
+            progress("completed", mock=True, activity="Mock checks; no commands executed")
         else:
             env = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith(("GITHUB_", "GH_TOKEN", "JIRA_", "SONAR_", "API_TOKEN", "GIT_CONFIG_"))}
             env["CI"] = "true"
-            for command in profile.checks(state["workspace"]):
-                check = await run_command(command, state["workspace"], settings.command_timeout_seconds, env)
+            commands = [list(command) for command in profile.checks(state["workspace"])]
+            total = len(commands)
+            progress("preparing")
+            if not commands:
+                checks = [{"passed": False, "exit_code": None, "output": "No check commands configured"}]
+                progress("failed", passed=False, activity="No check commands configured")
+            for index, command in enumerate(commands, 1):
+                progress("running", index, command)
+                try:
+                    check = await run_command(
+                        command, state["workspace"], settings.command_timeout_seconds, env,
+                        on_output=lambda chunk, index=index, command=command:
+                            progress("running", index, command, event="output", output=chunk),
+                    )
+                except asyncio.CancelledError:
+                    progress("failed", index, command, passed=False, activity="Command cancelled")
+                    raise
+                except Exception:
+                    progress("failed", index, command, passed=False, activity="Unable to execute command")
+                    raise
                 checks.append(check)
+                completed += 1
+                progress("completed" if check["passed"] else "failed", index, command,
+                         passed=check["passed"], exit_code=check.get("exit_code"),
+                         activity=None if check["passed"] else check.get("output", "")[-10000:])
                 if not check["passed"]:
                     break
         passed = bool(checks) and all(check["passed"] for check in checks)

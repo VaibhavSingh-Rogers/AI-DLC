@@ -3,11 +3,21 @@ import { HttpClient, HttpErrorResponse, HttpHeaders, HttpParams } from '@angular
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
+import { MarkdownPipe } from './markdown.pipe';
+
+interface BuildProgress {
+  phase: 'preparing' | 'running' | 'completed' | 'failed';
+  command?: string[];
+  command_index?: number;
+  total_commands?: number;
+  completed_commands?: number;
+  percent?: number | null;
+}
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MarkdownPipe],
   templateUrl: './app.component.html',
   styleUrl: './app.component.scss'
 })
@@ -144,7 +154,34 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   get latestCiEvent(): any {
-    return [...this.events].reverse().find((event: any) => event.stage === 'quality' && event.event === 'progress') || null;
+    const start = this.events.map(event => event.stage === 'quality' && event.event === 'started').lastIndexOf(true);
+    return this.events.slice(Math.max(0, start)).reverse()
+      .find((event: any) => event.stage === 'quality' && event.event === 'progress') || null;
+  }
+
+  get ciChecks(): any[] {
+    return this.stageStatus('quality') === 'running' ? this.latestCiEvent?.checks || [] : this.run?.state?.ci_result?.checks || [];
+  }
+
+  private get currentBuildEvents(): any[] {
+    const start = this.events.map(event => event.stage === 'tests' && event.event === 'started').lastIndexOf(true);
+    return this.events.slice(Math.max(0, start)).filter(event => event.stage === 'tests');
+  }
+
+  get buildProgress(): BuildProgress | null {
+    return [...this.currentBuildEvents].reverse().find(event => event.event === 'progress') || null;
+  }
+
+  get buildOutput(): string {
+    return this.currentBuildEvents.filter(event => event.event === 'output')
+      .map(event => event.output || '').join('').slice(-20000);
+  }
+
+  get ciPercent(): number | null {
+    const progress = this.latestCiEvent;
+    if (!progress || !Number.isFinite(progress.observed_checks) || progress.observed_checks <= 0 ||
+        !Number.isFinite(progress.pending_checks)) return null;
+    return Math.min(100, Math.floor(100 * Math.max(0, progress.observed_checks - progress.pending_checks) / progress.observed_checks));
   }
 
   get completedStageCount(): number { return this.stages.filter(stage => ['complete', 'waiting'].includes(this.stageStatus(stage.id))).length; }
@@ -534,6 +571,14 @@ export class AppComponent implements OnInit, OnDestroy {
         void this.loadFinalBranches();
       }
       this.events = [...this.events, ...(eventResponse.events || [])];
+      let remainingOutput = 20000;
+      for (let index = this.events.length - 1; index >= 0; index--) {
+        const event = this.events[index];
+        if (event.stage !== 'tests' || event.event !== 'output') continue;
+        const output: string = event.output || '';
+        event.output = remainingOutput > 0 ? output.slice(-remainingOutput) : '';
+        remainingOutput = Math.max(0, remainingOutput - output.length);
+      }
       this.diff = diff;
       if (!this.selectedDiffFile || !diff.files.includes(this.selectedDiffFile)) this.selectedDiffFile = diff.files[0] || '';
       this.lastUpdated = new Date().toLocaleTimeString();
@@ -555,7 +600,9 @@ export class AppComponent implements OnInit, OnDestroy {
     const records = this.events.filter((event: any) => event.stage === stageId);
     const started = [...records].reverse().find((event: any) => event.event === 'started');
     const completed = [...records].reverse().find((event: any) => event.event === 'completed');
-    if (started && (!completed || started.id > completed.id)) return 'running';
+    if (started && (!completed || started.id > completed.id)) {
+      return this.run.phase === 'failed' ? 'failed' : this.run.phase === 'cancelled' ? 'cancelled' : 'running';
+    }
     if (completed) return ['failed', 'tests_failed', 'quality_failed'].includes(completed.status) ? 'failed' : 'complete';
     if (this.run.phase === 'failed' && stageId === 'quality' && this.run.state.quality_result?.passed === false) return 'failed';
     return 'queued';
@@ -567,7 +614,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   statusLabel(status: string): string {
-    return ({ running: 'In progress', waiting: 'Review needed', complete: 'Complete', failed: 'Failed', queued: 'Queued' } as Record<string, string>)[status] || status;
+    return ({ running: 'In progress', waiting: 'Review needed', complete: 'Complete', failed: 'Failed', cancelled: 'Cancelled', queued: 'Queued' } as Record<string, string>)[status] || status;
   }
 
   showWorkflow(): void { this.run = null; this.events = []; this.chatMessages = []; this.diff = { files: [], diff: '', updated_at: '' }; this.stopPolling(); }
