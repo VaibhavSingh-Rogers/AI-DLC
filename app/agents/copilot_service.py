@@ -197,9 +197,10 @@ class CopilotService:
             kwargs["github_token"] = self.github_token
         async with CopilotClient(**kwargs) as client:
             result = await client.rpc.account.get_quota(AccountGetQuotaRequest())
+        # The CLI's reset_date is its cache timestamp, not the billing reset, so it is omitted.
         return {name: {"entitlement_requests": snap.entitlement_requests, "used_requests": snap.used_requests,
                        "remaining_percentage": snap.remaining_percentage, "overage": snap.overage,
-                       "is_unlimited_entitlement": snap.is_unlimited_entitlement, "reset_date": snap.reset_date}
+                       "is_unlimited_entitlement": snap.is_unlimited_entitlement, "reset_date": None}
                 for name, snap in (result.quota_snapshots or {}).items()}
 
     async def _live_quota(self) -> dict:
