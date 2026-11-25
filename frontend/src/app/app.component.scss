@@ -227,6 +227,9 @@ h1, h2, h3, p { margin-top: 0; }
 .activity-event strong { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .activity-event small, .activity-event time { color: #87918a; font-size: 8px; }
 .activity-event time { font-family: inherit; white-space: nowrap; }
+details > .activity-event { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 8px 0; }
+details > .activity-event strong { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 10px; }
+details > .activity-event span { color: #5f6e65; font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
 .page-footer { display: flex; justify-content: space-between; gap: 16px; padding: 17px 0 20px; color: #8a948e; font-size: 9px; }
 .footer-divider { margin: 0 6px; color: #c3c9c4; }
 @keyframes spin { to { transform: rotate(360deg); } }
