@@ -90,6 +90,9 @@ export class AppComponent implements OnInit, OnDestroy {
   revisionBusy = false;
   approvalComment = '';
   approver = sessionStorage.getItem('ai-dlc-approver') || '';
+  ticketRailCollapsed = sessionStorage.getItem('ai-dlc-rail-collapsed') === '1';
+  ticketsCollapsed = sessionStorage.getItem('ai-dlc-tickets-collapsed') === '1';
+  runsCollapsed = sessionStorage.getItem('ai-dlc-runs-collapsed') === '1';
   approvalLoading = false;
   finalAction: 'skip_pr' | 'create_pr' = 'skip_pr';
   finalTargetBranch = '';
@@ -618,6 +621,9 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   showWorkflow(): void { this.run = null; this.events = []; this.chatMessages = []; this.diff = { files: [], diff: '', updated_at: '' }; this.stopPolling(); }
+  toggleTicketRail(): void { this.ticketRailCollapsed = !this.ticketRailCollapsed; sessionStorage.setItem('ai-dlc-rail-collapsed', this.ticketRailCollapsed ? '1' : '0'); }
+  toggleTickets(): void { this.ticketsCollapsed = !this.ticketsCollapsed; sessionStorage.setItem('ai-dlc-tickets-collapsed', this.ticketsCollapsed ? '1' : '0'); }
+  toggleRuns(): void { this.runsCollapsed = !this.runsCollapsed; sessionStorage.setItem('ai-dlc-runs-collapsed', this.runsCollapsed ? '1' : '0'); }
   clearSession(): void { this.stopPolling(); this.stopUsagePolling(); this.copilotUsage = null; sessionStorage.removeItem('ai-dlc-api-token'); this.apiToken = ''; this.connected = false; this.tickets = []; this.repositories = []; this.run = null; this.chatMessages = []; }
   openPullRequest(): void { if (this.run?.state.pr_url) window.open(this.run.state.pr_url, '_blank', 'noopener,noreferrer'); }
   isApproval(type: string): boolean { return this.run?.pending_approval?.type === type; }

@@ -5,22 +5,29 @@
   </header>
 
   <main class="page">
-    <section class="page-heading"><div><p class="eyebrow">ROGERS COMMUNICATIONS <span>/</span> DELIVERY CONSOLE</p><h1>From jira ticket to pull request.</h1><p class="subtitle">Review every decision, code change, and quality gate along the way.</p></div><div class="heading-meta"><span class="live-dot"></span>Human-reviewed delivery</div></section>
 
     <section class="connect-strip" *ngIf="!connected"><div class="connect-copy"><strong>Connect to your local orchestrator</strong><span>The API token stays in this browser session and is sent only to the configured backend.</span></div><label class="url-field"><span>API URL</span><input [(ngModel)]="apiUrl" placeholder="http://127.0.0.1:8000" autocomplete="url"></label><label class="token-field"><span>API bearer token</span><input [(ngModel)]="apiToken" type="password" placeholder="Paste your local API_TOKEN" autocomplete="off" (keyup.enter)="connect()"></label><button class="button button-dark" [disabled]="connecting" (click)="connect()">{{ connecting ? 'Connecting…' : 'Connect' }} <span>→</span></button></section>
     <div class="alert" *ngIf="connectionError || requestError"><strong>Couldn’t continue</strong><span>{{ connectionError || requestError }}</span></div>
 
     <div class="alert" *ngIf="connected && mockMode"><strong>Simulation mode enabled</strong><span>MOCK_MODE=true. Jira stories, Copilot output, Git publishing and quality checks are simulated. Set MOCK_MODE=false on the backend for real work.</span></div>
-    <section class="workspace" *ngIf="connected">
-      <aside class="ticket-rail">
-        <div class="rail-heading"><div><p class="eyebrow">YOUR QUEUE</p><h2>Assigned tickets <span>{{ tickets.length }}</span></h2></div><button class="icon-button" aria-label="Refresh tickets" title="Refresh tickets" (click)="loadTickets()">↻</button></div>
+    <section class="workspace" [class.rail-collapsed]="ticketRailCollapsed" *ngIf="connected">
+      <aside class="ticket-rail" [class.collapsed]="ticketRailCollapsed">
+        <button type="button" class="rail-expand" *ngIf="ticketRailCollapsed" aria-label="Expand ticket queue" title="Expand ticket queue" [attr.aria-expanded]="false" (click)="toggleTicketRail()"><i class="chevron" aria-hidden="true"></i><span>Your queue</span><b>{{ tickets.length }}</b></button>
+        <ng-container *ngIf="!ticketRailCollapsed">
+        <div class="rail-topbar"><button type="button" class="icon-button rail-collapse" aria-label="Collapse sidebar" title="Collapse sidebar" [attr.aria-expanded]="true" (click)="toggleTicketRail()"><i class="chevron" aria-hidden="true"></i></button></div>
+        <section class="rail-section" [class.collapsed]="ticketsCollapsed">
+        <div class="rail-heading"><div><p class="eyebrow">YOUR QUEUE</p><h2>Assigned tickets <span>{{ tickets.length }}</span></h2></div><div class="rail-actions"><button class="icon-button" aria-label="Refresh tickets" title="Refresh tickets" (click)="loadTickets()">↻</button><button type="button" class="icon-button section-toggle" [class.collapsed]="ticketsCollapsed" [attr.aria-label]="ticketsCollapsed ? 'Expand assigned tickets' : 'Collapse assigned tickets'" [title]="ticketsCollapsed ? 'Expand assigned tickets' : 'Collapse assigned tickets'" [attr.aria-expanded]="!ticketsCollapsed" (click)="toggleTickets()"><i class="chevron" aria-hidden="true"></i></button></div></div>
+        <ng-container *ngIf="!ticketsCollapsed">
         <label class="search-box"><span aria-hidden="true">⌕</span><input [(ngModel)]="ticketFilter" placeholder="Find a ticket" aria-label="Filter assigned tickets"></label>
         <div class="rail-state" *ngIf="ticketLoading"><span class="spinner"></span>Loading assigned tickets…</div>
         <div class="rail-state" *ngIf="!ticketLoading && filteredTickets.length === 0"><strong>{{ tickets.length ? 'No matches' : 'No unresolved tickets found' }}</strong><span>{{ tickets.length ? 'Try another key or summary.' : 'This queue uses the Jira account configured for the backend.' }}</span></div>
         <button class="ticket-row" *ngFor="let ticket of filteredTickets" [class.selected]="selectedTicket?.key === ticket.key" (click)="selectTicket(ticket)"><span class="ticket-top"><strong>{{ ticket.key }}</strong><span class="ticket-type">{{ ticket.issue_type }}</span></span><span class="ticket-summary">{{ ticket.summary }}</span><span class="ticket-bottom"><span class="issue-status">{{ ticket.status }}</span><span>{{ ticket.project || 'Jira' }}</span></span><span class="repo-hint" *ngIf="ticket.repository_candidates.length">{{ ticket.repository_candidates.length }} repository {{ ticket.repository_candidates.length === 1 ? 'reference' : 'references' }}</span></button>
-        <div class="recent-runs" *ngIf="recentRuns.length"><div class="rail-heading"><div><p class="eyebrow">RESUMABLE HISTORY</p><h3>Recent runs</h3></div><button class="icon-button" aria-label="Refresh runs" (click)="loadRuns()">↻</button></div>
-          <button class="recent-run" *ngFor="let recent of recentRuns.slice(0, 12)" (click)="openRun(recent.run_id)"><strong>{{ recent.jira_key }}</strong><small>{{ recent.repository }}</small><span>{{ recent.phase }}</span><small *ngIf="recent.usage">{{ recent.usage.premium_requests | number:'1.0-2' }} premium req · {{ recent.usage.ai_credits | number:'1.0-4' }} credits</small></button>
-        </div>
+        </ng-container>
+        </section>
+        <section class="rail-section recent-runs" *ngIf="recentRuns.length" [class.collapsed]="runsCollapsed"><div class="rail-heading"><div><p class="eyebrow">RESUMABLE HISTORY</p><h3>Recent runs <span>{{ recentRuns.length }}</span></h3></div><div class="rail-actions"><button class="icon-button" aria-label="Refresh runs" title="Refresh runs" (click)="loadRuns()">↻</button><button type="button" class="icon-button section-toggle" [class.collapsed]="runsCollapsed" [attr.aria-label]="runsCollapsed ? 'Expand recent runs' : 'Collapse recent runs'" [title]="runsCollapsed ? 'Expand recent runs' : 'Collapse recent runs'" [attr.aria-expanded]="!runsCollapsed" (click)="toggleRuns()"><i class="chevron" aria-hidden="true"></i></button></div></div>
+          <ng-container *ngIf="!runsCollapsed"><button class="recent-run" *ngFor="let recent of recentRuns.slice(0, 12)" (click)="openRun(recent.run_id)"><strong>{{ recent.jira_key }}</strong><small>{{ recent.repository }}</small><span>{{ recent.phase }}</span><small *ngIf="recent.usage">{{ recent.usage.premium_requests | number:'1.0-2' }} premium req · {{ recent.usage.ai_credits | number:'1.0-4' }} credits</small></button></ng-container>
+        </section>
+        </ng-container>
       </aside>
 
       <section class="detail-pane" *ngIf="!run && selectedTicket; else runPanel">
