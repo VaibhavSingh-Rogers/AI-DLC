@@ -4,6 +4,7 @@ import os
 import re
 import asyncio
 import logging
+from datetime import date, datetime, timezone
 import httpx
 from copilot import CopilotClient
 from copilot.session import PermissionHandler
@@ -27,8 +28,9 @@ def _usage_entry(data) -> dict:
 
 
 class CopilotService:
-    def __init__(self, model="auto", mock=False, timeout=1800, github_token="", usage_recorder=None):
+    def __init__(self, model="auto", mock=False, timeout=1800, github_token="", usage_recorder=None, quota_token=""):
         self.model, self.mock, self.timeout, self.github_token = model, mock, timeout, github_token
+        self.quota_token = quota_token  # read-only use: Copilot quota/usage lookup
         self.usage_recorder = usage_recorder  # async (run_id, agent_name, [usage entries]) -> None
         self._session_started: set[str] = set()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -197,15 +199,17 @@ class CopilotService:
             kwargs["github_token"] = self.github_token
         async with CopilotClient(**kwargs) as client:
             result = await client.rpc.account.get_quota(AccountGetQuotaRequest())
-        # The CLI's reset_date is its cache timestamp, not the billing reset, so it is omitted.
+        # The CLI's reset_date is its cache timestamp; Copilot quotas reset on the 1st of each month (UTC).
+        now = datetime.now(timezone.utc)
+        reset_date = date(now.year + now.month // 12, now.month % 12 + 1, 1).isoformat()
         return {name: {"entitlement_requests": snap.entitlement_requests, "used_requests": snap.used_requests,
                        "remaining_percentage": snap.remaining_percentage, "overage": snap.overage,
-                       "is_unlimited_entitlement": snap.is_unlimited_entitlement, "reset_date": None}
+                       "is_unlimited_entitlement": snap.is_unlimited_entitlement, "reset_date": reset_date}
                 for name, snap in (result.quota_snapshots or {}).items()}
 
     async def _live_quota(self) -> dict:
         """Current quota from GitHub's Copilot entitlement API; the CLI's account.getQuota can be stale."""
-        token = self.github_token
+        token = self.github_token or self.quota_token
         if not token:
             process = await asyncio.create_subprocess_exec(
                 "gh", "auth", "token", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)

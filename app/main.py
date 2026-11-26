@@ -77,7 +77,8 @@ github = GitHubClient(settings.github_token, settings.github_api_url, settings.m
                       settings.github_installation_id, settings.github_private_key_path)
 sonar = SonarClient(settings.sonar_url, settings.sonar_token, settings.mock_mode)
 copilot = CopilotService(settings.copilot_model, settings.mock_mode, settings.agent_timeout_seconds,
-                         settings.copilot_github_token, usage_recorder=store.add_usage)
+                         settings.copilot_github_token, usage_recorder=store.add_usage,
+                         quota_token=settings.github_token)
 graph = None  # Initialized inside lifespan with persistent checkpointing.
 
 @app.exception_handler(JiraError)
