@@ -101,6 +101,119 @@ def test_local_test_failure_does_not_push():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("outcomes,attempts", [
+    ([True, True], 0), ([False], 0), ([True, False], 0), ([False, True, True], 1),
+])
+def test_test_progress_order_percent_and_retry_reset(outcomes, attempts, monkeypatch):
+    async def scenario():
+        graph, github, _ = make_graph(mock=False, attempts=attempts)
+        github.publish = AsyncMock()
+        events = []
+        commands = [["build"], ["test"]]
+        pending = iter(outcomes)
+        monkeypatch.setenv("GH_TOKEN", "test-only")
+        monkeypatch.setenv("JIRA_TOKEN", "test-only")
+
+        async def check(command, workspace, timeout, env, *, on_output):
+            assert env["CI"] == "true"
+            assert "GH_TOKEN" not in env and "JIRA_TOKEN" not in env
+            on_output("live chunk")
+            passed = next(pending)
+            return {"passed": passed, "exit_code": 0 if passed else 1, "output": "ok" if passed else "failed"}
+
+        cfg = {"configurable": {"thread_id": "progress"}, "recursion_limit": 100}
+        with patch("app.workflow.graph.get_stream_writer", return_value=events.append), \
+             patch("app.stacks.StackProfile.checks", return_value=commands), \
+             patch("app.workflow.graph.run_command", side_effect=check), \
+             patch("app.security.changed_paths_since", new=AsyncMock(return_value=[])), \
+             patch("app.change_scope.check_scope", return_value={"file_count": 1}), \
+             patch("app.workflow.graph.workspace_digest", new=AsyncMock(return_value="digest")):
+            await graph.ainvoke(initial("angular"), cfg)
+            result = await graph.ainvoke(Command(resume={"approved": True}), cfg)
+        progress = [e for e in events if e.get("stage") == "tests" and e["event"] in ("progress", "output")]
+        attempts_events = []
+        for event in progress:
+            if event["phase"] == "preparing" and event["total_commands"] == 0:
+                attempts_events.append([])
+            attempts_events[-1].append(event)
+        assert len(attempts_events) == attempts + 1
+        offset = 0
+        for invocation in attempts_events:
+            assert invocation[0]["percent"] is None
+            assert invocation[0]["completed_commands"] == 0
+            assert invocation[1]["phase"] == "preparing" and invocation[1]["total_commands"] == 2
+            done = 0
+            for start in range(2, len(invocation), 3):
+                running, output, terminal = invocation[start:start + 3]
+                index = done + 1
+                assert running["phase"] == output["phase"] == "running"
+                assert running["event"] == "progress" and output["event"] == "output"
+                assert output["output"] == "live chunk"
+                for event in (running, output, terminal):
+                    assert event["command_index"] == index
+                    assert event["command"] == commands[index - 1]
+                    assert event["total_commands"] == 2
+                assert running["percent"] == output["percent"] == done * 50
+                assert running["completed_commands"] == output["completed_commands"] == done
+                done += 1
+                assert terminal["completed_commands"] == done and terminal["percent"] == done * 50
+                assert terminal["phase"] == ("completed" if outcomes[offset] else "failed")
+                assert terminal["passed"] is outcomes[offset]
+                offset += 1
+        assert offset == len(outcomes)
+        assert result["test_result"]["status"] == ("PASSED" if outcomes[-1] else "FAILED")
+        github.publish.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+def test_no_check_commands_reports_failure():
+    async def scenario():
+        graph, github, _ = make_graph(mock=False)
+        github.publish = AsyncMock()
+        events = []
+        cfg = {"configurable": {"thread_id": "no-checks"}}
+        with patch("app.workflow.graph.get_stream_writer", return_value=events.append), \
+             patch("app.stacks.StackProfile.checks", return_value=[]), \
+             patch("app.workflow.graph.run_command", new=AsyncMock()) as command:
+            await graph.ainvoke(initial("angular"), cfg)
+            result = await graph.ainvoke(Command(resume={"approved": True}), cfg)
+        assert result["test_result"]["status"] == "FAILED"
+        assert "No check commands" in result["test_result"]["checks"][0]["output"]
+        progress = [e for e in events if e.get("stage") == "tests" and e["event"] == "progress"]
+        assert progress[-1]["phase"] == "failed"
+        assert progress[-1]["passed"] is False
+        assert progress[0]["percent"] is None
+        assert all(e["percent"] == 0 for e in progress[1:])
+        assert all(e["command_index"] is None for e in progress)
+        command.assert_not_awaited()
+        github.publish.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+def test_missing_check_executable_reports_terminal_failure():
+    async def scenario():
+        graph, github, _ = make_graph(mock=False)
+        github.publish = AsyncMock()
+        events = []
+        cfg = {"configurable": {"thread_id": "missing-executable"}}
+        command = ["ai-dlc-nonexistent-check-executable"]
+        with patch("app.workflow.graph.get_stream_writer", return_value=events.append), \
+             patch("app.stacks.StackProfile.checks", return_value=[command]), \
+             patch("app.execution.shutil.which", return_value=None):
+            await graph.ainvoke(initial("angular"), cfg)
+            result = await graph.ainvoke(Command(resume={"approved": True}), cfg)
+        progress = [e for e in events if e.get("stage") == "tests" and e["event"] == "progress"]
+        final = progress[-1]
+        assert final["phase"] == "failed" and final["passed"] is False
+        assert final["command"] == command and final["command_index"] == 1
+        assert final["completed_commands"] == final["total_commands"] == 1
+        assert final["percent"] == 100  # Finished work, explicitly not success.
+        assert "Executable not found" in final["activity"]
+        assert result["test_result"]["status"] == "FAILED"
+        github.publish.assert_not_awaited()
+    asyncio.run(scenario())
+
+
 def test_ci_failure_requires_a_second_pre_push_approval():
     async def scenario():
         graph, github, _ = make_graph(attempts=1)

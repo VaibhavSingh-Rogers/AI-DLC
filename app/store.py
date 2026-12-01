@@ -69,6 +69,29 @@ class RunStore:
                 self._write(db, run_id, item)
                 return entry
 
+    async def add_usage(self, run_id, agent_name, entries):
+        """Accumulate Copilot token/credit usage for a run, overall and per agent/model."""
+        keys = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+                "premium_requests", "ai_credits")
+
+        def accumulate(bucket, entry):
+            bucket["calls"] = bucket.get("calls", 0) + 1
+            for key in keys:
+                bucket[key] = bucket.get(key, 0) + entry.get(key, 0)
+
+        async with self._lock:
+            with self._connect() as db:
+                item = self._read(db, run_id)
+                if not item: return None
+                usage = item.get("usage") or {"totals": {}, "by_agent": {}, "by_model": {}}
+                for entry in entries:
+                    accumulate(usage["totals"], entry)
+                    accumulate(usage["by_agent"].setdefault(agent_name, {}), entry)
+                    accumulate(usage["by_model"].setdefault(entry.get("model", "unknown"), {}), entry)
+                item["usage"] = usage
+                self._write(db, run_id, item)
+                return usage
+
     async def add_event(self, run_id, event):
         async with self._lock:
             with self._connect() as db:

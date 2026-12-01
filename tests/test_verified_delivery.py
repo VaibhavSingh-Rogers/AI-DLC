@@ -55,7 +55,8 @@ def test_checks_403_without_actions_does_not_pass():
 
 
 def test_ci_pending_waits_until_completed_and_stabilized():
-    pending = summarize_ci([], [], [{"name":"spring-boot", "status":"in_progress", "conclusion":None}],
+    pending = summarize_ci([], [], [{"name":"spring-boot", "status":"in_progress", "conclusion":None,
+                                    "url": "https://github.example/actions/runs/123", "detail": "Build running"}],
                            source_errors={'checks': '403'})
     passed = summarize_ci([], [], [{"name":"spring-boot", "status":"completed", "conclusion":"success"}],
                           source_errors={'checks': '403'})
@@ -63,9 +64,16 @@ def test_ci_pending_waits_until_completed_and_stabilized():
     gh.ci_snapshot.side_effect = [pending, pending, passed, passed]
     clock = [0]
     async def tick(seconds): clock[0] += seconds
+    events = []
     result = run(inspect_quality(gh, so, settings(ci_timeout_seconds=30, ci_stabilization_seconds=1), state(),
-                                 clock=lambda: clock[0], sleeper=tick))
+                                 clock=lambda: clock[0], sleeper=tick, on_progress=events.append))
     assert result['passed'] and gh.ci_snapshot.await_count == 4
+    assert events[0]['ci_status'] == 'PENDING'
+    assert events[0]['checks'] == pending['checks']
+    assert events[0]['checks'][0]['status'] == 'in_progress'
+    assert events[0]['checks'][0]['url'] == "https://github.example/actions/runs/123"
+    assert events[0]['checks'][0]['detail'] == "Build running"
+    assert events[-1]['checks'] == result['ci']['checks'] == passed['checks']
 
 
 def test_real_failed_quality_gate_remediable():
@@ -73,6 +81,23 @@ def test_real_failed_quality_gate_remediable():
     gh, so = clients(ci, {"status":"ERROR","passed":False,"revision":"a"*40})
     result = run(inspect_quality(gh, so, settings(), state()))
     assert not result['passed'] and result['remediable'] and result['status'] == 'FAILED'
+
+
+@pytest.mark.parametrize("include_failed_checks", [True, False])
+def test_quality_progress_reports_failed_check_count_when_available(include_failed_checks):
+    ci = summarize_ci([], [], [{"name": "build", "status": "completed", "conclusion": "failure"}])
+    if not include_failed_checks:
+        ci.pop('failed_checks')
+    gh, so = clients(ci, {})
+    events = []
+    result = run(inspect_quality(gh, so, settings(), state(sonar_required=False), on_progress=events.append))
+    assert not result['passed']
+    assert events[-1]['ci_status'] == 'FAILED'
+    if include_failed_checks:
+        assert events[-1]['failed_checks'] == 1
+    else:
+        assert 'failed_checks' not in events[-1]
+    assert 'percent' not in events[-1]
 
 
 def test_missing_sonar_project_auto_is_visible_skip():

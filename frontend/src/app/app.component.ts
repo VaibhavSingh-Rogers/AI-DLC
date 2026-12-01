@@ -3,11 +3,21 @@ import { HttpClient, HttpErrorResponse, HttpHeaders, HttpParams } from '@angular
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
+import { MarkdownPipe } from './markdown.pipe';
+
+interface BuildProgress {
+  phase: 'preparing' | 'running' | 'completed' | 'failed';
+  command?: string[];
+  command_index?: number;
+  total_commands?: number;
+  completed_commands?: number;
+  percent?: number | null;
+}
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MarkdownPipe],
   templateUrl: './app.component.html',
   styleUrl: './app.component.scss'
 })
@@ -15,8 +25,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly stages = [
     { id: 'branch', label: 'Prepare local feature branch', group: 'Prepare' },
     { id: 'load_story', label: 'Jira requirements', group: 'Intake' },
-    { id: 'architecture', label: 'Architecture', group: 'Plan' },
-    { id: 'human_approval', label: 'Architecture approval', group: 'Plan' },
+    { id: 'architecture', label: 'Plan', group: 'Plan' },
+    { id: 'human_approval', label: 'Plan approval', group: 'Plan' },
     { id: 'plan', label: 'Task planning', group: 'Build' },
     { id: 'develop', label: 'Implementation', group: 'Build' },
     { id: 'tests', label: 'Build and tests', group: 'Verify' },
@@ -36,6 +46,9 @@ export class AppComponent implements OnInit, OnDestroy {
   tickets: any[] = [];
   repositories: any[] = [];
   recentRuns: any[] = [];
+  copilotUsage: any = null;
+  private usageLoadedAt = 0;
+  private usageHandle: number | null = null;
   selectedTicket: any = null;
   selectedRepository = '';
   targets: any[] = [];
@@ -77,6 +90,9 @@ export class AppComponent implements OnInit, OnDestroy {
   revisionBusy = false;
   approvalComment = '';
   approver = sessionStorage.getItem('ai-dlc-approver') || '';
+  ticketRailCollapsed = sessionStorage.getItem('ai-dlc-rail-collapsed') === '1';
+  ticketsCollapsed = sessionStorage.getItem('ai-dlc-tickets-collapsed') === '1';
+  runsCollapsed = sessionStorage.getItem('ai-dlc-runs-collapsed') === '1';
   approvalLoading = false;
   finalAction: 'skip_pr' | 'create_pr' = 'skip_pr';
   finalTargetBranch = '';
@@ -96,7 +112,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.apiToken) void this.connect(issue || undefined);
   }
 
-  ngOnDestroy(): void { this.stopPolling(); }
+  ngOnDestroy(): void { this.stopPolling(); this.stopUsagePolling(); }
 
   get filteredTickets(): any[] {
     const query = this.ticketFilter.trim().toLowerCase();
@@ -128,7 +144,7 @@ export class AppComponent implements OnInit, OnDestroy {
   get selectedProfile(): string { return this.selectedStack || this.targets.find(target => target.name === this.selectedTarget)?.stack || ''; }
 
   get currentApprovalLabel(): string {
-    return ({ architecture_approval: 'Approve architecture', code_approval: 'Approve code for push', completion_decision: 'Final delivery: optional pull request' } as Record<string, string>)[this.run?.pending_approval?.type || ''] || 'Review workflow';
+    return ({ architecture_approval: 'Approve plan', code_approval: 'Approve code for push', completion_decision: 'Final delivery: optional pull request' } as Record<string, string>)[this.run?.pending_approval?.type || ''] || 'Review workflow';
   }
 
   get currentFileDiff(): string {
@@ -141,7 +157,34 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   get latestCiEvent(): any {
-    return [...this.events].reverse().find((event: any) => event.stage === 'quality' && event.event === 'progress') || null;
+    const start = this.events.map(event => event.stage === 'quality' && event.event === 'started').lastIndexOf(true);
+    return this.events.slice(Math.max(0, start)).reverse()
+      .find((event: any) => event.stage === 'quality' && event.event === 'progress') || null;
+  }
+
+  get ciChecks(): any[] {
+    return this.stageStatus('quality') === 'running' ? this.latestCiEvent?.checks || [] : this.run?.state?.ci_result?.checks || [];
+  }
+
+  private get currentBuildEvents(): any[] {
+    const start = this.events.map(event => event.stage === 'tests' && event.event === 'started').lastIndexOf(true);
+    return this.events.slice(Math.max(0, start)).filter(event => event.stage === 'tests');
+  }
+
+  get buildProgress(): BuildProgress | null {
+    return [...this.currentBuildEvents].reverse().find(event => event.event === 'progress') || null;
+  }
+
+  get buildOutput(): string {
+    return this.currentBuildEvents.filter(event => event.event === 'output')
+      .map(event => event.output || '').join('').slice(-20000);
+  }
+
+  get ciPercent(): number | null {
+    const progress = this.latestCiEvent;
+    if (!progress || !Number.isFinite(progress.observed_checks) || progress.observed_checks <= 0 ||
+        !Number.isFinite(progress.pending_checks)) return null;
+    return Math.min(100, Math.floor(100 * Math.max(0, progress.observed_checks - progress.pending_checks) / progress.observed_checks));
   }
 
   get completedStageCount(): number { return this.stages.filter(stage => ['complete', 'waiting'].includes(this.stageStatus(stage.id))).length; }
@@ -169,6 +212,8 @@ export class AppComponent implements OnInit, OnDestroy {
       } catch { /* Auto model still works if SDK model listing is blocked */ }
       this.repositories = repositories.repositories || [];
       await this.loadRuns();
+      void this.loadCopilotUsage();
+      if (this.usageHandle === null) this.usageHandle = window.setInterval(() => void this.loadCopilotUsage(), 60000);
       if (issueKey) this.selectTicket(this.tickets.find(ticket => ticket.key.toLowerCase() === issueKey.toLowerCase()) || null);
     } catch (error) { this.connected = false; this.connectionError = this.errorMessage(error); }
     finally { this.connecting = false; }
@@ -179,6 +224,23 @@ export class AppComponent implements OnInit, OnDestroy {
       const data = await firstValueFrom(this.http.get<any>(this.url('/api/workflows'), { headers: this.headers() }));
       this.recentRuns = data.runs || [];
     } catch (error) { this.requestError = this.errorMessage(error); }
+  }
+
+  async loadCopilotUsage(): Promise<void> {
+    this.usageLoadedAt = Date.now();
+    try {
+      this.copilotUsage = await firstValueFrom(this.http.get<any>(this.url('/api/copilot/usage'), { headers: this.headers() }));
+    } catch { /* usage is informational; the console works without it */ }
+  }
+
+  get premiumQuota(): any { return this.copilotUsage?.quota?.premium_interactions || null; }
+
+  usageAgents(usage: any): any[] {
+    return Object.entries(usage?.by_agent || {}).map(([name, value]: [string, any]) => ({ name, ...value }));
+  }
+
+  usageModels(usage: any): any[] {
+    return Object.entries(usage?.by_model || {}).map(([name, value]: [string, any]) => ({ name, ...value }));
   }
 
   async openRun(runId: string): Promise<void> {
@@ -512,10 +574,24 @@ export class AppComponent implements OnInit, OnDestroy {
         void this.loadFinalBranches();
       }
       this.events = [...this.events, ...(eventResponse.events || [])];
+      let remainingOutput = 20000;
+      for (let index = this.events.length - 1; index >= 0; index--) {
+        const event = this.events[index];
+        if (event.stage !== 'tests' || event.event !== 'output') continue;
+        const output: string = event.output || '';
+        event.output = remainingOutput > 0 ? output.slice(-remainingOutput) : '';
+        remainingOutput = Math.max(0, remainingOutput - output.length);
+      }
       this.diff = diff;
       if (!this.selectedDiffFile || !diff.files.includes(this.selectedDiffFile)) this.selectedDiffFile = diff.files[0] || '';
       this.lastUpdated = new Date().toLocaleTimeString();
-      if (['completed', 'failed', 'rejected', 'cancelled'].includes(run.phase)) this.stopPolling();
+      // Account quota needs a Copilot CLI round-trip, so refresh it less often than the run.
+      if (Date.now() - this.usageLoadedAt > 30000) void this.loadCopilotUsage();
+      if (['completed', 'failed', 'rejected', 'cancelled'].includes(run.phase)) {
+        this.stopPolling();
+        void this.loadCopilotUsage();
+        void this.loadRuns();
+      }
     } catch (error) { this.requestError = this.errorMessage(error); }
     finally { this.polling = false; }
   }
@@ -527,7 +603,9 @@ export class AppComponent implements OnInit, OnDestroy {
     const records = this.events.filter((event: any) => event.stage === stageId);
     const started = [...records].reverse().find((event: any) => event.event === 'started');
     const completed = [...records].reverse().find((event: any) => event.event === 'completed');
-    if (started && (!completed || started.id > completed.id)) return 'running';
+    if (started && (!completed || started.id > completed.id)) {
+      return this.run.phase === 'failed' ? 'failed' : this.run.phase === 'cancelled' ? 'cancelled' : 'running';
+    }
     if (completed) return ['failed', 'tests_failed', 'quality_failed'].includes(completed.status) ? 'failed' : 'complete';
     if (this.run.phase === 'failed' && stageId === 'quality' && this.run.state.quality_result?.passed === false) return 'failed';
     return 'queued';
@@ -539,15 +617,19 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   statusLabel(status: string): string {
-    return ({ running: 'In progress', waiting: 'Review needed', complete: 'Complete', failed: 'Failed', queued: 'Queued' } as Record<string, string>)[status] || status;
+    return ({ running: 'In progress', waiting: 'Review needed', complete: 'Complete', failed: 'Failed', cancelled: 'Cancelled', queued: 'Queued' } as Record<string, string>)[status] || status;
   }
 
   showWorkflow(): void { this.run = null; this.events = []; this.chatMessages = []; this.diff = { files: [], diff: '', updated_at: '' }; this.stopPolling(); }
-  clearSession(): void { this.stopPolling(); sessionStorage.removeItem('ai-dlc-api-token'); this.apiToken = ''; this.connected = false; this.tickets = []; this.repositories = []; this.run = null; this.chatMessages = []; }
+  toggleTicketRail(): void { this.ticketRailCollapsed = !this.ticketRailCollapsed; sessionStorage.setItem('ai-dlc-rail-collapsed', this.ticketRailCollapsed ? '1' : '0'); }
+  toggleTickets(): void { this.ticketsCollapsed = !this.ticketsCollapsed; sessionStorage.setItem('ai-dlc-tickets-collapsed', this.ticketsCollapsed ? '1' : '0'); }
+  toggleRuns(): void { this.runsCollapsed = !this.runsCollapsed; sessionStorage.setItem('ai-dlc-runs-collapsed', this.runsCollapsed ? '1' : '0'); }
+  clearSession(): void { this.stopPolling(); this.stopUsagePolling(); this.copilotUsage = null; sessionStorage.removeItem('ai-dlc-api-token'); this.apiToken = ''; this.connected = false; this.tickets = []; this.repositories = []; this.run = null; this.chatMessages = []; }
   openPullRequest(): void { if (this.run?.state.pr_url) window.open(this.run.state.pr_url, '_blank', 'noopener,noreferrer'); }
   isApproval(type: string): boolean { return this.run?.pending_approval?.type === type; }
   private startPolling(): void { this.stopPolling(); this.pollHandle = window.setInterval(() => void this.refreshRun(), 1600); }
   private stopPolling(): void { if (this.pollHandle !== null) window.clearInterval(this.pollHandle); this.pollHandle = null; }
+  private stopUsagePolling(): void { if (this.usageHandle !== null) window.clearInterval(this.usageHandle); this.usageHandle = null; }
   private url(path: string): string { return `${this.apiUrl.replace(/\/$/, '')}${path}`; }
   private headers(): HttpHeaders { return new HttpHeaders({ Authorization: `Bearer ${this.apiToken}` }); }
   private errorMessage(error: any): string {
